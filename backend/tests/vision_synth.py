@@ -83,6 +83,7 @@ def render(
     board_width: int | None = None,
     highlight: bool | None = None,
     noise: bool = True,
+    frame: bool = True,
 ) -> Synth:
     bw = int(board_width or rng.integers(400, 901))
     d = bw / 9.4  # 8 cells + 0.7 cell margin each side
@@ -100,7 +101,8 @@ def render(
     ys = [int(round(oy + 0.7 * d + i * d)) for i in range(10)]
     t = max(1, round(d / 40))
     f = int(round(0.3 * d))
-    cv2.rectangle(canvas, (xs[0] - f, ys[0] - f), (xs[-1] + f, ys[-1] + f), LINE, t + 1)  # outer frame
+    if frame:  # some sites (Ziga) have none: then only the lines hold the net together
+        cv2.rectangle(canvas, (xs[0] - f, ys[0] - f), (xs[-1] + f, ys[-1] + f), LINE, t + 1)
     for y in ys:
         cv2.line(canvas, (xs[0], y), (xs[-1], y), LINE, t)
     for j, x in enumerate(xs):

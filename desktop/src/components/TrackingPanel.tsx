@@ -150,7 +150,7 @@ export function TrackingPanel({ videoRef, sharing, s, onOrientation }: {
         } catch (e) {
           if (!(e instanceof BackendError && e.status === 409)) throw e;
           // Not calibrated yet: calibrate from this frame. Only the starting position (422 otherwise) works.
-          const c = await api.calibrate(frame.blob).catch((err) => {
+          const c = await api.calibrate(frame.blob, signal).catch((err) => {
             if (err instanceof BackendError && err.status === 422) return null;
             throw err;
           });
@@ -165,6 +165,21 @@ export function TrackingPanel({ videoRef, sharing, s, onOrientation }: {
         // so their problems are only shown once they last (BAD_FRAMES in a row), e.g. a covered board.
         bad.current = r.fen_placement ? 0 : bad.current + 1;
         if (r.fen_placement || bad.current >= BAD_FRAMES) showBoard(r);
+        // Recognition keeps failing: maybe another site / piece style. If this frame is a starting position, learn
+        // its pieces too (the backend keeps one calibration per style and picks the best one for each frame).
+        if (bad.current > 0 && bad.current % BAD_FRAMES === 0) {
+          const c = await api.calibrate(frame.blob, signal).catch((err) => {
+            if (err instanceof BackendError && err.status === 422) return null;
+            throw err;
+          });
+          if (signal.aborted) return;
+          if (c) {
+            bad.current = 0;
+            latest.current.onOrientation(c.orientation);
+            setInfo(`Đã học thêm kiểu quân cờ này (${ORIENT[c.orientation]}, ô ${c.grid.cell}px).`);
+            return;
+          }
+        }
         // No active session: start one as soon as the board shows the starting position (a new game).
         const cur = latest.current.s;
         if (cur.session?.status !== "active") {

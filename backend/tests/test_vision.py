@@ -9,7 +9,16 @@ import vision_synth as synth
 from vision_synth import _clutter, ghost_piece, random_board, render, start_board
 
 from app.services.rules.xiangqi import START_FEN, apply_move, parse_fen
-from app.services.vision.calibrate import CalibrationError, calibrate, load_theme, save_theme
+from app.services.vision.calibrate import (
+    CalibrationError,
+    add_theme,
+    calibrate,
+    load_theme,
+    load_themes,
+    save_theme,
+    save_themes,
+)
+from app.services.vision.classify import Theme
 from app.services.vision.locate import BoardNotFoundError, locate_board
 from app.services.vision.pipeline import CONFIDENCE_THRESHOLD, recognize
 
@@ -48,6 +57,43 @@ def test_calibration_from_start_position(red_bottom: bool, tmp_path: Path) -> No
     # recognising at another scale with the stored theme
     r = recognize(render(start_board(), rng, red_bottom=red_bottom, board_width=850).image, loaded)
     assert r.fen_placement == START_PLACEMENT and r.low_confidence == []
+
+
+def test_grid_found_when_edge_pieces_split_the_net() -> None:
+    # No outer frame + pieces on both edge files at the river: the lines fall apart into several components.
+    rng = np.random.default_rng(11)
+    board = [list(row) for row in parse_fen("4k4/9/9/p7p/p7p/P7P/P7P/9/9/4K4 w").board]
+    s = render(tuple(map(tuple, board)), rng, frame=False, board_width=520)
+    err = np.abs(locate_board(s.image).points() - s.points).max() / s.cell
+    assert err <= 0.25
+
+
+def _other_style(t: Theme) -> Theme:
+    """Same numbers, different-looking pieces (glyphs mirrored): stands in for another site's theme."""
+    return Theme(np.ascontiguousarray(t.templates[:, :, ::-1]), *(getattr(t, f) for f in list(Theme.__dataclass_fields__)[1:]))
+
+
+def test_several_piece_styles(theme: Theme, tmp_path: Path) -> None:
+    rng = np.random.default_rng(12)
+    other = _other_style(theme)
+    themes = add_theme([theme], other)
+    assert len(themes) == 2 and themes[0] is other
+    # a re-calibration of a known style (other scale) replaces it instead of piling up
+    again, _, _ = calibrate(render(start_board(), rng, board_width=800).image)
+    assert len(add_theme(themes, again)) == 2
+    save_themes(themes, tmp_path / "themes.npz")
+    loaded = load_themes(tmp_path / "themes.npz")
+    assert len(loaded) == 2
+    board = random_board(rng, 30)
+    r = recognize(render(board, rng).image, loaded)  # the right style is picked although it is stored second
+    assert r.board == [list(row) for row in board] and r.low_confidence == []
+
+
+def test_reads_single_theme_files_of_version_2(theme: Theme, tmp_path: Path) -> None:
+    path = tmp_path / "old.npz"
+    scalars = [theme.radius, theme.ring_empty, theme.ring_piece, theme.color_red, theme.color_black, theme.ink_min]
+    np.savez(path, version=2, templates=theme.templates, scalars=np.array(scalars))
+    assert len(load_themes(path)) == 1 and np.array_equal(load_themes(path)[0].templates, theme.templates)
 
 
 def test_calibration_rejects_other_positions() -> None:

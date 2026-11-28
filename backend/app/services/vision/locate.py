@@ -129,14 +129,36 @@ def _fit(horiz: np.ndarray, vert: np.ndarray, x: int, y: int, w: int, h: int) ->
     return (grid, score) if seen >= MIN_LINES_SEEN else None
 
 
+def _merged(boxes: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int, int]]:
+    """Unions of overlapping boxes. Pieces on the edge files cut the outer lines, and the river cuts the inner
+    ones, so a board's net can fall apart into several overlapping components, none of them the whole grid."""
+    groups = [list(b) for b in boxes if b[2] >= 2 * MIN_CELL and b[3] >= 2 * MIN_CELL]
+    merged = True
+    while merged:
+        merged = False
+        for a in range(len(groups)):
+            for b in range(a + 1, len(groups)):
+                (ax, ay, aw, ah), (bx, by, bw, bh) = groups[a], groups[b]
+                if ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah:
+                    x, y = min(ax, bx), min(ay, by)
+                    groups[a] = [x, y, max(ax + aw, bx + bw) - x, max(ay + ah, by + bh) - y]
+                    del groups[b]
+                    merged = True
+                    break
+            if merged:
+                break
+    return [b for b in map(tuple, groups) if b not in boxes]
+
+
 def locate_board(image: np.ndarray) -> Grid:
     """Grid of the board in a BGR screenshot. Raises BoardNotFoundError."""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
     horiz, vert = stroke_masks(gray)
     net = cv2.dilate(cv2.bitwise_or(horiz, vert), np.ones((5, 5), np.uint8))
     n, _, stats, _ = cv2.connectedComponentsWithStats(net, connectivity=8)
+    boxes = [tuple(int(v) for v in s[:4]) for s in stats[1:n]]
     best: tuple[Grid, float] | None = None
-    for x, y, w, h, _area in stats[1:n]:
+    for x, y, w, h in boxes + _merged(boxes):
         if w < 7 * MIN_CELL or h < 8 * MIN_CELL:
             continue
         # Lines fully hidden by pieces (start position back ranks) may lie outside the component: widen the box.

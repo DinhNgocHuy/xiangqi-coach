@@ -119,7 +119,8 @@ def expected_arms(i: int, j: int) -> list[tuple[int, int]]:
 def arm_scores(gray: np.ndarray) -> np.ndarray:
     """Stroke coverage of the weakest expected arm at each point (1 = all grid lines visible)."""
     strokes = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 15, 8) > 0
-    strokes = cv2.dilate(strokes.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0  # +-2 px across the line
+    # +-3 px across the line: some boards draw the river banks a few px off the evenly spaced grid (Ziga)
+    strokes = cv2.dilate(strokes.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
     xs, ys = canonical_centers()
     steps = np.arange(int(ARM_SPAN[0] * CELL), int(ARM_SPAN[1] * CELL) + 1)
     out = np.zeros((ROWS, COLS))

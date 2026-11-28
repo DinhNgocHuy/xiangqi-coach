@@ -7,6 +7,7 @@ Never guesses silently: squares below CONFIDENCE_THRESHOLD are listed as uncerta
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -32,14 +33,20 @@ class BoardResult:
     timing_ms: float = 0.0
 
 
-def recognize(image: np.ndarray, theme: Theme, t0: float | None = None) -> BoardResult:
+def recognize(image: np.ndarray, themes: Theme | Sequence[Theme], t0: float | None = None) -> BoardResult:
     """Raises locate.BoardNotFoundError when there is no board in the image.
 
+    themes: one per calibrated piece style; the one with the fewest uncertain squares (then the highest mean
+    confidence) wins, so switching between sites needs no manual step.
     t0: perf_counter() when the request started (so timing_ms includes decoding); default now.
     """
     t0 = time.perf_counter() if t0 is None else t0
     grid = locate_board(image)
-    labels, conf = classify(grid.canonical(image), theme)
+    canon = grid.canonical(image)
+    results = [classify(canon, t) for t in ([themes] if isinstance(themes, Theme) else themes)]
+    if not results:
+        raise ValueError("no theme")
+    labels, conf = min(results, key=lambda r: (int((r[1] < CONFIDENCE_THRESHOLD).sum()), -float(r[1].mean())))
     problems: list[str] = []
     # A point whose surroundings are cut off by the image edge was classified on padding: never trust it.
     pts, half = grid.points(), grid.cell / 2

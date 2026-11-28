@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
 from app.schemas.board import BoardResult, CalibrateResult, GridOut
-from app.services.vision.calibrate import CalibrationError, calibrate, load_theme, save_theme
+from app.services.vision.calibrate import CalibrationError, add_theme, calibrate, load_themes, save_themes
 from app.services.vision.classify import Theme
 from app.services.vision.grid import CELL, Grid
 from app.services.vision.locate import BoardNotFoundError
@@ -27,7 +27,7 @@ MAX_BYTES = 10 * 1024 * 1024
 MAX_SIDE = 8192  # px; a small PNG can decode to gigabytes, so dimensions are checked before decoding
 MAX_PIXELS = 3840 * 2160 * 2  # two 4K screens side by side
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-THEME_FILE = "vision_theme.npz"  # next to the database, in the user data dir
+THEME_FILE = "vision_theme.npz"  # next to the database, in the user data dir; one theme per piece style
 
 NOT_FOUND = "Không tìm thấy bàn cờ trong ảnh. Hãy chụp cả bàn cờ, không bị che hay cắt mất."
 
@@ -76,20 +76,24 @@ def _theme_path(request: Request):
     return request.app.state.settings.db_path.parent / THEME_FILE
 
 
-def _theme(request: Request) -> Theme:
-    theme = getattr(request.app.state, "vision_theme", None)
-    if theme is None:
-        try:
-            theme = load_theme(_theme_path(request))
-        except ValueError as e:  # load_theme wraps every read/format problem in ValueError
-            log.warning("vision theme unreadable", extra={"error": str(e)})
-            raise HTTPException(409, "File hiệu chỉnh quân cờ bị hỏng. Hãy hiệu chỉnh lại.") from e
-        if theme is None:
-            raise HTTPException(
-                409, "Chưa hiệu chỉnh quân cờ. Hãy chụp bàn cờ ở thế ban đầu và bấm \"Hiệu chỉnh\" trước."
-            )
-        request.app.state.vision_theme = theme
-    return theme
+def _stored_themes(request: Request) -> list[Theme]:
+    """Raises ValueError when the theme file is unreadable."""
+    themes = getattr(request.app.state, "vision_themes", None)
+    if themes is None:
+        themes = load_themes(_theme_path(request))
+        request.app.state.vision_themes = themes
+    return themes
+
+
+def _themes(request: Request) -> list[Theme]:
+    try:
+        themes = _stored_themes(request)
+    except ValueError as e:  # load_themes wraps every read/format problem in ValueError
+        log.warning("vision theme unreadable", extra={"error": str(e)})
+        raise HTTPException(409, "File hiệu chỉnh quân cờ bị hỏng. Hãy hiệu chỉnh lại.") from e
+    if not themes:
+        raise HTTPException(409, "Chưa hiệu chỉnh quân cờ. Hãy chụp bàn cờ ở thế ban đầu và bấm \"Hiệu chỉnh\" trước.")
+    return themes
 
 
 def _calibrate(data: bytes, request: Request) -> CalibrateResult:
@@ -103,11 +107,17 @@ def _calibrate(data: bytes, request: Request) -> CalibrateResult:
             422, f"Không hiệu chỉnh được: ảnh phải là thế cờ ban đầu, đủ 32 quân, không có hiệu ứng che quân ({e})."
         ) from e
     try:
-        save_theme(theme, _theme_path(request))
+        known = _stored_themes(request)
+    except ValueError as e:  # a corrupt file is replaced by the new calibration
+        log.warning("vision theme unreadable, replacing it", extra={"error": str(e)})
+        known = []
+    themes = add_theme(known, theme)
+    try:
+        save_themes(themes, _theme_path(request))
     except OSError as e:
         log.error("vision theme not saved", extra={"error": str(e)})
         raise HTTPException(500, "Không lưu được file hiệu chỉnh vào thư mục dữ liệu (hết dung lượng hoặc không có quyền ghi?).") from e
-    request.app.state.vision_theme = theme
+    request.app.state.vision_themes = themes
     return CalibrateResult(
         orientation=orientation,
         disc_radius_px=round(theme.radius * grid.cell / CELL, 2),
@@ -122,10 +132,10 @@ async def calibrate_theme(request: Request) -> CalibrateResult:
     return await run_in_threadpool(_calibrate, data, request)
 
 
-def _read_board(data: bytes, theme: Theme, t0: float) -> BoardResult:
+def _read_board(data: bytes, themes: list[Theme], t0: float) -> BoardResult:
     img = _decode(data)
     try:
-        r = recognize(img, theme, t0)
+        r = recognize(img, themes, t0)
     except BoardNotFoundError as e:
         raise HTTPException(422, NOT_FOUND) from e
     return BoardResult(
@@ -146,6 +156,6 @@ async def read_board(request: Request) -> BoardResult:
 
     timing_ms covers decoding + recognition (not the upload itself).
     """
-    theme = _theme(request)
+    themes = _themes(request)
     data = await _read_png(request)
-    return await run_in_threadpool(_read_board, data, theme, time.perf_counter())
+    return await run_in_threadpool(_read_board, data, themes, time.perf_counter())

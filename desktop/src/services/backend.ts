@@ -130,7 +130,7 @@ export const api = {
   engineStatus: () => request<EngineStatus>("/engine/status", { timeoutMs: 5000 }),
   coachStatus: () => request<CoachStatus>("/coach/status", { timeoutMs: 5000 }),
 
-  calibrate: (png: Blob) => request<CalibrateResult>("/vision/calibrate", { png }),
+  calibrate: (png: Blob, signal?: AbortSignal) => request<CalibrateResult>("/vision/calibrate", { png, signal }),
   readBoard: (png: Blob, signal?: AbortSignal) => request<BoardResult>("/vision/board", { png, signal }),
 
   createSession: (start_fen?: string) => request<SessionDetail>("/sessions", { json: { start_fen: start_fen || null } }),

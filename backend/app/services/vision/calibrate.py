@@ -3,7 +3,8 @@
 The start position is known, so every square's label follows from the orientation, which the colour
 feature decides (the side whose pieces are red). Duplicates (pawns, rooks, ...) are averaged into one
 template. The theme is checked by re-classifying the calibration image: every square must come out right.
-Only the small templates + a few numbers are stored (.npz), never the screenshot.
+Only the small templates + a few numbers are stored (.npz), never the screenshot. One file holds the themes of
+several sites (piece styles); recognition picks the one that fits a frame best.
 """
 
 from __future__ import annotations
@@ -30,7 +31,9 @@ from app.services.vision.classify import (
 from app.services.vision.grid import CELL, COLS, ROWS, Grid
 from app.services.vision.locate import locate_board
 
-THEME_VERSION = 2
+THEME_VERSION = 3  # 2 = a single theme (templates, scalars); still read
+MAX_THEMES = 8
+SAME_STYLE = 0.8  # mean template NCC above which a new calibration replaces an existing theme
 MIN_CONFIDENCE = 0.5  # same threshold as the pipeline uses for "uncertain"
 
 
@@ -90,12 +93,20 @@ def calibrate(image: np.ndarray) -> tuple[Theme, Grid, orient.Orientation]:
 
 
 def save_theme(theme: Theme, path: Path) -> None:
+    save_themes([theme], path)
+
+
+def save_themes(themes: list[Theme], path: Path) -> None:
     """Atomic write (unique temp file in the same dir, fsync, rename). Raises OSError."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.stem + ".", suffix=".tmp")
+    arrays: dict[str, np.ndarray] = {}
+    for k, theme in enumerate(themes):
+        arrays[f"templates_{k}"] = theme.templates
+        arrays[f"scalars_{k}"] = np.array(_scalars(theme))
     try:
         with os.fdopen(fd, "wb") as f:
-            np.savez(f, version=THEME_VERSION, templates=theme.templates, scalars=np.array(_scalars(theme)))
+            np.savez(f, version=THEME_VERSION, count=len(themes), **arrays)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -104,22 +115,53 @@ def save_theme(theme: Theme, path: Path) -> None:
         raise
 
 
+def same_style(a: Theme, b: Theme) -> bool:
+    """Same piece look (same site), whatever the scale it was calibrated at."""
+    side = a.templates.shape[1]
+    sims = []
+    for ta, tb in zip(a.templates, b.templates, strict=True):
+        tb = cv2.resize(tb, (side, side), interpolation=cv2.INTER_AREA)
+        sims.append(float(cv2.matchTemplate(ta, tb, cv2.TM_CCOEFF_NORMED)[0, 0]))
+    return float(np.mean(sims)) >= SAME_STYLE
+
+
+def add_theme(themes: list[Theme], theme: Theme) -> list[Theme]:
+    """New theme first; it replaces a theme of the same style, the oldest ones drop out beyond MAX_THEMES."""
+    return [theme, *(t for t in themes if not same_style(theme, t))][:MAX_THEMES]
+
+
 def _scalars(theme: Theme) -> list[float]:
     return [theme.radius, theme.ring_empty, theme.ring_piece, theme.color_red, theme.color_black, theme.ink_min]
 
 
 def load_theme(path: Path) -> Theme | None:
-    """None if there is no theme yet; ValueError if the file is unreadable, old or malformed."""
+    """The most recent theme; None if there is none yet; ValueError like load_themes."""
+    themes = load_themes(path)
+    return themes[0] if themes else None
+
+
+def load_themes(path: Path) -> list[Theme]:
+    """[] if there is no theme yet; ValueError if the file is unreadable, old or malformed."""
     if not path.exists():
-        return None
+        return []
     try:
         with np.load(path, allow_pickle=False) as data:
             version = int(data["version"])
-            templates, scalars = data["templates"].astype(np.float32), data["scalars"].astype(float)
+            if version == 2:
+                raw = [(data["templates"], data["scalars"])]
+            elif version == THEME_VERSION:
+                raw = [(data[f"templates_{k}"], data[f"scalars_{k}"]) for k in range(int(data["count"]))]
+            else:
+                raise ValueError("theme file has an unsupported version")
+            raw = [(t.astype(np.float32), sc.astype(float)) for t, sc in raw]
     except (OSError, EOFError, KeyError, ValueError, TypeError, zipfile.BadZipFile) as e:
         raise ValueError(f"theme file unreadable: {e}") from e
-    if version != THEME_VERSION:
-        raise ValueError("theme file has an unsupported version")
+    if not 1 <= len(raw) <= MAX_THEMES:
+        raise ValueError("theme file is malformed")
+    return [_theme(templates, scalars) for templates, scalars in raw]
+
+
+def _theme(templates: np.ndarray, scalars: np.ndarray) -> Theme:
     n_scalars = len(Theme.__dataclass_fields__) - 1
     if (
         templates.ndim != 3
