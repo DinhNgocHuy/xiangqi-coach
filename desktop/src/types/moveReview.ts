@@ -25,6 +25,8 @@ export type MoveExplanation = {
   opponent_intent: string | null;
   opponent_intent_reasons: string[];
   intent_handled: boolean | null;
+  advice?: string[]; // direction for the next moves, never a concrete move (older reviews lack it)
+  opponent_plan?: string[];
 };
 
 export type EngineAnalysis = {

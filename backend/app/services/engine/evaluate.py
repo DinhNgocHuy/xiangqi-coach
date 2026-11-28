@@ -152,7 +152,7 @@ async def evaluate_move(manager: EngineManager, fen_before: str, move: str, dept
         intent = threat.best_move or (threat.lines[0].pv[0] if threat.lines and threat.lines[0].pv else None)
     best_line = b.pv or ([before.best_move] if before.best_move else [])
     try:
-        explanation = explain(fen_before, move, best_line, pv[0] if pv else None, intent)
+        explanation = explain(fen_before, move, best_line, pv, intent, None if after_mate is not None else after_cp)
     except (rules.FenError, rules.IllegalMoveError):
         log.warning("move explanation failed", extra={"move": move})
         explanation = None

@@ -80,6 +80,15 @@ export function evalText(cp: number | null, mate?: number | null): string {
   return mate > 0 ? `chiếu hết sau ${mate} nước` : `bị chiếu hết sau ${-mate} nước`;
 }
 
+/**
+ * Estimated winning chance (0..100) of the side whose eval this is. Logistic curve on centipawns (the one Lichess
+ * uses for chess; Pikafish scores are normalised the same way), a mate counts as 100 / 0. An estimate, not a fact.
+ */
+export function winChance(cp: number, mate?: number | null): number {
+  if (isMate(mate)) return cp > 0 ? 100 : 0;
+  return Math.round(100 / (1 + Math.exp(-0.00368208 * cp)));
+}
+
 /** /engine/evaluate-move → EngineAnalysis. Keeps cp_loss and mate fields so mates are never treated as cp. */
 export function fromEvaluation(ev: MoveEvaluation): EngineAnalysis {
   return {

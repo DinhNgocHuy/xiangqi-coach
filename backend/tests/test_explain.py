@@ -34,10 +34,32 @@ def test_explain_reports_intent_and_whether_it_was_handled() -> None:
     # Black to move; the red chariot on a4 wants to take the unprotected black horse on a5.
     fen = "3k5/9/9/9/n8/R8/9/9/9/4K4 b - - 0 1"
     assert null_move_fen(fen) is not None
-    e = explain(fen, "a5b7", ["a5b7"], None, "a4a5")
+    e = explain(fen, "a5b7", ["a5b7"], [], "a4a5")
     assert e.opponent_intent == "Xe 9 tiến 1"
     assert e.opponent_intent_reasons[0] == "ăn Mã"
     assert e.intent_handled is True  # the horse moved away
-    stay = explain(fen, "d9d8", ["a5b7"], None, "a4a5")
+    stay = explain(fen, "d9d8", ["a5b7"], [], "a4a5")
     assert stay.intent_handled is False
     assert stay.best_move == "Mã 1 thoái 2" and stay.best_line == ["Mã 1 thoái 2"]
+
+
+def test_advice_names_no_move_and_follows_the_main_line() -> None:
+    from app.services.engine.explain import advice, opponent_plan
+
+    after = rules.apply_move(START, "h2e2")  # Red's central cannon; Black to move
+    pv = ["h9g7", "h0g2", "i9h9", "i0h0"]  # black horse, red horse, black rook, red rook
+    a = advice(after, pv, 30)
+    assert "Phát triển Mã còn nằm ở hàng sau" in a
+    assert a[-1].startswith("Thế trận cân bằng")
+    assert not any(c in t for t in a for c in ("tiến", "bình", "thoái"))  # directions, never a notation
+    assert opponent_plan(after, pv)[0] == "Phát triển Mã còn nằm ở hàng sau"
+    assert advice(after, [], 400)[-1].startswith("Bạn đang ưu thế")
+    assert advice(after, [], -400)[-1].startswith("Bạn đang bất lợi")
+
+
+def test_advice_warns_about_hanging_pieces() -> None:
+    from app.services.engine.explain import advice
+
+    # Red just moved; Black to move can take the unprotected red chariot on a5.
+    fen = "3k5/9/9/9/r8/R8/9/9/9/4K4 b - - 0 1"
+    assert advice(fen, [], None)[0] == "Bảo vệ hoặc né Xe đang bị đe dọa"

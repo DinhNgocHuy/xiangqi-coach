@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { SessionState } from "../hooks/useSession";
 import { api, errorText } from "../services/backend";
-import { buildMoveReview, evalText, fromEvaluation, movePoints } from "../services/moveReview";
+import { buildMoveReview, evalText, fromEvaluation, movePoints, winChance } from "../services/moveReview";
 import type { MoveOut } from "../types/api";
 import type { EngineAnalysis, MoveExplanation, MoveReview, SelfAssessment } from "../types/moveReview";
 
@@ -114,9 +114,9 @@ function ReviewItem({ r }: { r: MoveReview }) {
     <li className="rounded-md border border-slate-800 p-3 text-sm">
       <div className="flex flex-wrap items-baseline gap-x-3">
         <span className="font-medium text-slate-200">Nước {r.move_number}: <span className="font-mono">{r.player_move}</span></span>
-        <span className={`font-semibold ${color}`}>{score ?? "—"}/100 · {r.move_quality_label}</span>
         {e && <span className="text-xs text-slate-500">Thế cờ {evalText(e.eval_before_cp, e.eval_before_mate)} → {evalText(e.eval_after_cp, e.eval_after_mate)}</span>}
       </div>
+      {e && <Summary e={e} score={score} label={r.move_quality_label} color={color} />}
       {e?.explanation && <Explain e={e} x={e.explanation} />}
       {p && (
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
@@ -144,10 +144,8 @@ function Explain({ e, x }: { e: EngineAnalysis; x: MoveExplanation }) {
           {" "}— engine đánh giá {evalText(e.eval_before_cp, e.eval_before_mate)}, còn sau nước của bạn là {evalText(e.eval_after_cp, e.eval_after_mate)}.
         </Row>
       )}
-      {x.opponent_reply && (
-        <Row label={!same && loss > 50 && x.opponent_reply_reasons.length ? "Vì sao nước của bạn kém" : "Đối thủ nên đáp"}>
-          {!same && loss > 50 && x.opponent_reply_reasons.length ? "đối thủ đáp " : ""}{x.opponent_reply}{why(x.opponent_reply_reasons)}
-        </Row>
+      {x.opponent_reply && !same && loss > 50 && x.opponent_reply_reasons.length > 0 && (
+        <Row label="Vì sao nước của bạn kém">đối thủ đáp {x.opponent_reply}{why(x.opponent_reply_reasons)}</Row>
       )}
       {x.opponent_intent && (
         <Row label="Ý đồ đối thủ">
@@ -156,8 +154,48 @@ function Explain({ e, x }: { e: EngineAnalysis; x: MoveExplanation }) {
           {x.intent_handled === false && <span className="text-amber-300"> — nước của bạn chưa hóa giải đe dọa này.</span>}
         </Row>
       )}
-      {x.best_line.length > 1 && <Row label="Biến chính (engine)">{x.best_line.join(" → ")}</Row>}
     </dl>
+  );
+}
+
+/** The four things asked for after every move: balance, score, direction (no move named), opponent's aim. */
+function Summary({ e, score, label, color }: { e: EngineAnalysis; score: number | null; label: string; color: string }) {
+  const me = winChance(e.eval_after_cp, e.eval_after_mate);
+  const x = e.explanation;
+  return (
+    <div className="mt-2 space-y-2 rounded-md bg-slate-950/60 p-3">
+      <div>
+        <div className="flex justify-between text-xs text-slate-400">
+          <span>Bạn <span className="font-semibold text-slate-100">{me}%</span></span>
+          <span className="text-slate-500">tỉ lệ thế trận (ước tính)</span>
+          <span><span className="font-semibold text-slate-100">{100 - me}%</span> Đối thủ</span>
+        </div>
+        <div className="mt-1 flex h-2 overflow-hidden rounded bg-red-900/70" aria-label={`Bạn ${me}%, đối thủ ${100 - me}%`}>
+          <div className="bg-emerald-500" style={{ width: `${me}%` }} />
+        </div>
+      </div>
+      <p>Điểm nước đi: <span className={`font-semibold ${color}`}>{score ?? "—"}/100</span> <span className="text-slate-400">· {label}</span></p>
+      {x?.advice && x.advice.length > 0 && <Bullets title="Hướng đi tiếp theo" items={x.advice} cls="text-sky-200" />}
+      {x?.opponent_plan && (x.opponent_plan.length > 0 || x.opponent_reply) && (
+        <Bullets
+          title="Đoán ý đồ đối thủ"
+          items={[
+            ...(x.opponent_reply ? [`Nhiều khả năng sẽ đi ${x.opponent_reply}${why(x.opponent_reply_reasons)}`] : []),
+            ...x.opponent_plan,
+          ]}
+          cls="text-amber-200"
+        />
+      )}
+    </div>
+  );
+}
+
+function Bullets({ title, items, cls }: { title: string; items: string[]; cls: string }) {
+  return (
+    <div>
+      <p className="text-xs font-semibold uppercase text-slate-500">{title}</p>
+      <ul className={`list-disc pl-5 ${cls}`}>{items.map((t) => <li key={t}>{t}</li>)}</ul>
+    </div>
   );
 }
 

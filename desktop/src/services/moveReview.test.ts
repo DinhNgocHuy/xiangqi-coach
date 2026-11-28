@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { SAMPLE_MOVES } from "../data/sampleMoves";
 import type { EngineAnalysis, PlayedMove, SelfAssessment } from "../types/moveReview";
 import type { MoveEvaluation } from "../types/api";
-import { buildMoveReview, evalText, fromEvaluation, mateChange, movePoints, moveQuality, thinkingComponents, thinkingScore } from "./moveReview";
+import { buildMoveReview, evalText, fromEvaluation, mateChange, movePoints, moveQuality, thinkingComponents, thinkingScore, winChance } from "./moveReview";
 
 const engine = (over: Partial<EngineAnalysis> = {}): EngineAnalysis => ({
   source: "pikafish",
@@ -329,5 +329,15 @@ describe("movePoints", () => {
   it("reports a missed mate instead of a raw mate-mapped loss", () => {
     const p = movePoints(engine({ eval_before_cp: 29990, eval_before_mate: 5, eval_after_cp: 300, cp_loss: 29690, material_at_risk: false }), "b2b9");
     expect(p.cons).toEqual(["Nước đi bỏ lỡ đường chiếu hết."]);
+  });
+});
+
+describe("winChance", () => {
+  it("is 50/50 at 0, rises with the eval and is decided by a mate", () => {
+    expect(winChance(0)).toBe(50);
+    expect(winChance(300)).toBeGreaterThan(70);
+    expect(winChance(-300)).toBe(100 - winChance(300));
+    expect(winChance(29_990, 3)).toBe(100);
+    expect(winChance(-29_990, -2)).toBe(0);
   });
 });
