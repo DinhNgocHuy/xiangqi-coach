@@ -33,15 +33,18 @@ class BoardResult:
     timing_ms: float = 0.0
 
 
-def recognize(image: np.ndarray, themes: Theme | Sequence[Theme], t0: float | None = None) -> BoardResult:
+def recognize(
+    image: np.ndarray, themes: Theme | Sequence[Theme], t0: float | None = None, diag: dict | None = None
+) -> BoardResult:
     """Raises locate.BoardNotFoundError when there is no board in the image.
 
     themes: one per calibrated piece style; the one with the fewest uncertain squares (then the highest mean
     confidence) wins, so switching between sites needs no manual step.
     t0: perf_counter() when the request started (so timing_ms includes decoding); default now.
+    diag: optional dict filled with locate_board diagnostics (debug capture).
     """
     t0 = time.perf_counter() if t0 is None else t0
-    grid = locate_board(image)
+    grid = locate_board(image, diag)
     canon = grid.canonical(image)
     results = [classify(canon, t) for t in ([themes] if isinstance(themes, Theme) else themes)]
     if not results:

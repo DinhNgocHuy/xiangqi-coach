@@ -19,6 +19,7 @@ import type {
   SessionDetail,
   StatsSummary,
   StoredReview,
+  VisionDebugStatus,
 } from "../types/api";
 import type { MoveReview } from "../types/moveReview";
 
@@ -130,8 +131,13 @@ export const api = {
   engineStatus: () => request<EngineStatus>("/engine/status", { timeoutMs: 5000 }),
   coachStatus: () => request<CoachStatus>("/coach/status", { timeoutMs: 5000 }),
 
-  calibrate: (png: Blob, signal?: AbortSignal) => request<CalibrateResult>("/vision/calibrate", { png, signal }),
+  // probe: an automatic attempt on an arbitrary frame (auto-tracking); debug capture does not save its expected failures.
+  calibrate: (png: Blob, signal?: AbortSignal, probe = false) =>
+    request<CalibrateResult>(probe ? "/vision/calibrate?probe=true" : "/vision/calibrate", { png, signal }),
   readBoard: (png: Blob, signal?: AbortSignal) => request<BoardResult>("/vision/board", { png, signal }),
+  getVisionDebug: () => request<VisionDebugStatus>("/vision/debug", { timeoutMs: 5000 }),
+  setVisionDebug: (enabled: boolean) => request<VisionDebugStatus>("/vision/debug", { method: "PUT", json: { enabled } }),
+  clearVisionDebug: () => request<VisionDebugStatus>("/vision/debug/files", { method: "DELETE" }),
 
   createSession: (start_fen?: string) => request<SessionDetail>("/sessions", { json: { start_fen: start_fen || null } }),
   getSession: (id: string) => request<SessionDetail>(`/sessions/${encodeURIComponent(id)}`),

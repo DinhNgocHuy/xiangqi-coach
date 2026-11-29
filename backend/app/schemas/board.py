@@ -31,3 +31,14 @@ class CalibrateResult(BaseModel):
     orientation: Orientation
     disc_radius_px: float  # in the submitted image
     grid: GridOut
+
+
+class VisionDebugStatus(BaseModel):
+    enabled: bool
+    dir: str  # where failing frames are saved (user data dir)
+    count: int  # saved frames (each with a .json sidecar)
+    bytes: int  # total size of the saved files
+
+
+class VisionDebugUpdate(BaseModel):
+    enabled: bool

@@ -6,6 +6,9 @@
 4. Per candidate: best arithmetic progression of 10 rows / 9 columns in the stroke profiles,
    refined by least squares on line centroids, then checked for line coverage and square-ish cells.
 The candidate with the best coverage wins; none -> BoardNotFoundError.
+
+locate_board(image, diag={}) also fills `diag` with what it tried (image size, components, each candidate box and
+why it was rejected or its score) for debug capture; with diag=None (the default) nothing extra is computed.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ MIN_LINE_COVERAGE = 0.3  # a grid line counts as seen when >= 30% of its length 
 MIN_LINES_SEEN = 0.6  # ... and >= 60% of the lines of each direction are seen
 MAX_ASPECT = 1.25  # dx/dy of a board cell
 RIVER_WEIGHT = 2.0  # per line crossing (or not crossing) the river where it should not (should)
+MAX_DIAG_CANDIDATES = 60  # candidate entries kept in diag (a cluttered screenshot has thousands of small components)
 
 
 class BoardNotFoundError(ValueError):
@@ -90,16 +94,24 @@ def _coverage(mask: np.ndarray, positions: np.ndarray, lo: float, hi: float, axi
     return np.array(out)
 
 
-def _fit(horiz: np.ndarray, vert: np.ndarray, x: int, y: int, w: int, h: int) -> tuple[Grid, float] | None:
+def _fit(
+    horiz: np.ndarray, vert: np.ndarray, x: int, y: int, w: int, h: int, diag: dict | None = None
+) -> tuple[Grid, float] | None:
+    """Grid + score in the search box, or None. diag (optional) gets the rejection reason or the score."""
     hroi, vroi = horiz[y : y + h, x : x + w] > 0, vert[y : y + h, x : x + w] > 0
     rows_profile, cols_profile = hroi.mean(axis=1), vroi.mean(axis=0)
     y0, dy, _ = _progression(rows_profile, ROWS, MIN_CELL, h / (ROWS - 1))
     x0, dx, _ = _progression(cols_profile, COLS, MIN_CELL, w / (COLS - 1))
     if dx <= 0 or dy <= 0:
+        if diag is not None:
+            diag["rejected"] = "no line progression (box too small for 9x10 lines)"
         return None
     y0, dy = _refine(rows_profile, y0, dy, ROWS)
     x0, dx = _refine(cols_profile, x0, dx, COLS)
     if not (1 / MAX_ASPECT <= dx / dy <= MAX_ASPECT) or min(dx, dy) < MIN_CELL:
+        if diag is not None:
+            diag["cell"] = [round(float(dx), 2), round(float(dy), 2)]
+            diag["rejected"] = "cell aspect" if min(dx, dy) >= MIN_CELL else "cell too small"
         return None
     # A strong stray line outside the grid (toolbar, panel edge) can win the progression search, and the
     # search box (component widened by 1/8 per side) allows it to be off by <= ~2.5 cells. The true grid is the
@@ -126,6 +138,16 @@ def _fit(horiz: np.ndarray, vert: np.ndarray, x: int, y: int, w: int, h: int) ->
         sy = max(shifts, key=lambda k: evaluate(sx, k)[1])
         sx = max(shifts, key=lambda k: evaluate(k, sy)[1])
     grid, score, seen = evaluate(sx, sy)
+    if diag is not None:
+        diag.update(
+            cell=[round(float(dx), 2), round(float(dy), 2)],
+            shift=[sx, sy],
+            grid=[round(grid.x0, 1), round(grid.y0, 1), round(grid.dx, 2), round(grid.dy, 2)],
+            score=round(score, 3),
+            lines_seen=round(seen, 3),
+        )
+        if seen < MIN_LINES_SEEN:
+            diag["rejected"] = f"lines seen {seen:.2f} < {MIN_LINES_SEEN}"
     return (grid, score) if seen >= MIN_LINES_SEEN else None
 
 
@@ -150,24 +172,38 @@ def _merged(boxes: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int,
     return [b for b in map(tuple, groups) if b not in boxes]
 
 
-def locate_board(image: np.ndarray) -> Grid:
-    """Grid of the board in a BGR screenshot. Raises BoardNotFoundError."""
+def locate_board(image: np.ndarray, diag: dict | None = None) -> Grid:
+    """Grid of the board in a BGR screenshot. Raises BoardNotFoundError. diag: see the module docstring."""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
     horiz, vert = stroke_masks(gray)
     net = cv2.dilate(cv2.bitwise_or(horiz, vert), np.ones((5, 5), np.uint8))
     n, _, stats, _ = cv2.connectedComponentsWithStats(net, connectivity=8)
     boxes = [tuple(int(v) for v in s[:4]) for s in stats[1:n]]
     best: tuple[Grid, float] | None = None
+    candidates: list[dict] = []
+    if diag is not None:
+        diag.update(image=[int(gray.shape[1]), int(gray.shape[0])], components=n - 1, too_small=0, candidates=candidates)
     for x, y, w, h in boxes + _merged(boxes):
         if w < 7 * MIN_CELL or h < 8 * MIN_CELL:
+            if diag is not None:
+                diag["too_small"] += 1  # counted, not listed: most components are glyphs and UI text
             continue
         # Lines fully hidden by pieces (start position back ranks) may lie outside the component: widen the box.
         mx, my = w // 8, h // 8
         x0, y0 = max(0, x - mx), max(0, y - my)
         x1, y1 = min(gray.shape[1], x + w + mx), min(gray.shape[0], y + h + my)
-        fit = _fit(horiz, vert, int(x0), int(y0), int(x1 - x0), int(y1 - y0))
+        entry: dict | None = None
+        if diag is not None:
+            entry = {"box": [x, y, w, h], "search": [int(x0), int(y0), int(x1 - x0), int(y1 - y0)]}
+            if len(candidates) < MAX_DIAG_CANDIDATES:
+                candidates.append(entry)
+            else:
+                diag["candidates_dropped"] = diag.get("candidates_dropped", 0) + 1
+        fit = _fit(horiz, vert, int(x0), int(y0), int(x1 - x0), int(y1 - y0), entry)
         if fit and (best is None or fit[1] > best[1]):
             best = fit
+            if diag is not None:
+                diag["chosen"] = entry
     if best is None:
         raise BoardNotFoundError("board not found")
     return best[0]

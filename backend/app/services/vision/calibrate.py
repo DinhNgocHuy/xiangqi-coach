@@ -53,8 +53,9 @@ def _radius(gray: np.ndarray, occupied: np.ndarray) -> float:
     return float(radii[int(np.argmax(score))])
 
 
-def calibrate(image: np.ndarray) -> tuple[Theme, Grid, orient.Orientation]:
-    grid = locate_board(image)
+def calibrate(image: np.ndarray, diag: dict | None = None) -> tuple[Theme, Grid, orient.Orientation]:
+    """diag: optional dict filled with locate_board diagnostics (debug capture)."""
+    grid = locate_board(image, diag)
     canon = grid.canonical(image)
     gray = cv2.cvtColor(canon, cv2.COLOR_BGR2GRAY)
     occupied = np.array([[sq is not None for sq in row] for row in _start_labels("red_bottom")])

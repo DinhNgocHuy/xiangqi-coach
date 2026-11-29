@@ -1,21 +1,27 @@
 """Board recognition endpoints.
 
 Contract: POST with the raw PNG bytes as the body, `Content-Type: image/png` (no multipart), max 10 MB.
-The body is read into memory with a hard cap (never spooled to disk) and the image is never stored.
+The body is read into memory with a hard cap (never spooled to disk) and the image is never stored unless the
+user enables debug capture (GET/PUT /vision/debug): then frames that fail (no board, calibration error, a read
+with problems) are saved with diagnostics in the user data dir, see app/services/vision/debug.py.
 """
 
 import logging
 import struct
 import time
+from datetime import UTC, datetime
+from typing import Any
 
 import cv2
 import numpy as np
 from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from app.schemas.board import BoardResult, CalibrateResult, GridOut
+from app import __version__
+from app.schemas.board import BoardResult, CalibrateResult, GridOut, VisionDebugStatus, VisionDebugUpdate
 from app.services.vision.calibrate import CalibrationError, add_theme, calibrate, load_themes, save_themes
 from app.services.vision.classify import Theme
+from app.services.vision.debug import DebugRecorder
 from app.services.vision.grid import CELL, Grid
 from app.services.vision.locate import BoardNotFoundError
 from app.services.vision.pipeline import recognize
@@ -96,13 +102,56 @@ def _themes(request: Request) -> list[Theme]:
     return themes
 
 
-def _calibrate(data: bytes, request: Request) -> CalibrateResult:
+def _recorder(request: Request) -> DebugRecorder:
+    return request.app.state.vision_debug
+
+
+def _debug_info(
+    endpoint: str,
+    kind: str,
+    img: np.ndarray,
+    t0: float,
+    diag: dict | None,
+    themes: int | None,
+    error: str | None = None,
+    result: BoardResult | None = None,
+) -> dict[str, Any]:
+    return {
+        "endpoint": endpoint,
+        "kind": kind,
+        "error": error,
+        "problems": result.problems if result else None,
+        "low_confidence": result.low_confidence if result else None,
+        "board": result.board if result else None,
+        "confidence": result.confidence if result else None,
+        "orientation": result.orientation if result else None,
+        "grid": result.grid.model_dump() if result else None,
+        "timing_ms": result.timing_ms if result else round((time.perf_counter() - t0) * 1000, 1),
+        "locate": diag,
+        "themes": themes,
+        "image": {"width": int(img.shape[1]), "height": int(img.shape[0])},
+        "app_version": __version__,
+        "timestamp": datetime.now(UTC).isoformat(timespec="milliseconds"),
+    }
+
+
+def _calibrate(data: bytes, request: Request, probe: bool = False) -> CalibrateResult:
+    t0 = time.perf_counter()
     img = _decode(data)
+    recorder = _recorder(request)
+    diag: dict | None = {} if recorder.enabled else None  # diagnostics only cost time when capture is on
     try:
-        theme, grid, orientation = calibrate(img)
+        theme, grid, orientation = calibrate(img, diag)
     except BoardNotFoundError as e:
+        if diag is not None:
+            info = _debug_info("calibrate", "not_found", img, t0, diag, None, str(e))
+            recorder.save("calibrate", data, {**info, "probe": probe})
         raise HTTPException(422, NOT_FOUND) from e
     except CalibrationError as e:
+        # A probe (auto-tracking trying whether a frame is a start position) is expected to fail on most frames.
+        if diag is not None and not probe:
+            info = _debug_info("calibrate", "calibration_error", img, t0, diag, None, str(e))
+            recorder.save("calibrate", data, info)
         raise HTTPException(
             422, f"Không hiệu chỉnh được: ảnh phải là thế cờ ban đầu, đủ 32 quân, không có hiệu ứng che quân ({e})."
         ) from e
@@ -126,19 +175,26 @@ def _calibrate(data: bytes, request: Request) -> CalibrateResult:
 
 
 @router.post("/calibrate")
-async def calibrate_theme(request: Request) -> CalibrateResult:
-    """Learn piece templates from a screenshot of the standard start position (raw PNG body)."""
+async def calibrate_theme(request: Request, probe: bool = False) -> CalibrateResult:
+    """Learn piece templates from a screenshot of the standard start position (raw PNG body).
+
+    probe=true: an automatic attempt on an arbitrary frame (auto-tracking); its expected "not a start position"
+    failures are not saved by debug capture.
+    """
     data = await _read_png(request)
-    return await run_in_threadpool(_calibrate, data, request)
+    return await run_in_threadpool(_calibrate, data, request, probe)
 
 
-def _read_board(data: bytes, themes: list[Theme], t0: float) -> BoardResult:
+def _read_board(data: bytes, themes: list[Theme], t0: float, recorder: DebugRecorder) -> BoardResult:
     img = _decode(data)
+    diag: dict | None = {} if recorder.enabled else None  # diagnostics only cost time when capture is on
     try:
-        r = recognize(img, themes, t0)
+        r = recognize(img, themes, t0, diag)
     except BoardNotFoundError as e:
+        if diag is not None:
+            recorder.save("board", data, _debug_info("board", "not_found", img, t0, diag, len(themes), str(e)))
         raise HTTPException(422, NOT_FOUND) from e
-    return BoardResult(
+    result = BoardResult(
         board=r.board,
         confidence=r.confidence,
         orientation=r.orientation,
@@ -148,6 +204,9 @@ def _read_board(data: bytes, themes: list[Theme], t0: float) -> BoardResult:
         grid=_grid_out(r.grid),
         timing_ms=r.timing_ms,
     )
+    if diag is not None and result.problems:
+        recorder.save("board", data, _debug_info("board", "problems", img, t0, diag, len(themes), result=result))
+    return result
 
 
 @router.post("/board")
@@ -158,4 +217,24 @@ async def read_board(request: Request) -> BoardResult:
     """
     themes = _themes(request)
     data = await _read_png(request)
-    return await run_in_threadpool(_read_board, data, themes, time.perf_counter())
+    return await run_in_threadpool(_read_board, data, themes, time.perf_counter(), _recorder(request))
+
+
+@router.get("/debug")
+def debug_status(request: Request) -> VisionDebugStatus:
+    """Debug capture of failing frames: on/off, folder, number of saved frames and their size."""
+    return VisionDebugStatus(**_recorder(request).status())
+
+
+@router.put("/debug")
+def set_debug(body: VisionDebugUpdate, request: Request) -> VisionDebugStatus:
+    recorder = _recorder(request)
+    recorder.set_enabled(body.enabled)
+    return VisionDebugStatus(**recorder.status())
+
+
+@router.delete("/debug/files")
+def clear_debug(request: Request) -> VisionDebugStatus:
+    recorder = _recorder(request)
+    recorder.clear()
+    return VisionDebugStatus(**recorder.status())

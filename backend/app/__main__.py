@@ -20,7 +20,7 @@ def stop_on_stdin(server: uvicorn.Server) -> None:
 
 def main() -> None:
     settings = Settings.from_env()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, settings.db_path.parent / "logs")
     server = uvicorn.Server(
         uvicorn.Config(
             create_app(settings),

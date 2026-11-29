@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { SessionState } from "../hooks/useSession";
 import { INITIAL_STABILITY, observeFrame } from "../services/autoMonitor";
-import { BackendError, Cancelled, api, errorText } from "../services/backend";
+import { BackendError, Cancelled, api, errorText, retryWhileOffline } from "../services/backend";
 import { START_FEN, START_PLACEMENT } from "../services/board";
 import { grabFrameBlob } from "../services/screenCapture";
-import type { BoardResult, Orientation, Placement, PositionResult } from "../types/api";
+import { DEBUG_REFRESH_MS, debugSummary } from "../services/visionDebug";
+import type { BoardResult, Orientation, Placement, PositionResult, VisionDebugStatus } from "../types/api";
 import { BoardEditor } from "./BoardEditor";
 
 const BAD_FRAMES = 4; // ~3 s
@@ -29,6 +30,11 @@ export function TrackingPanel({ videoRef, sharing, s, onOrientation }: {
   const [result, setResult] = useState<{ sessionId: string; r: PositionResult } | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Opt-in debug capture: the backend saves failing frames + diagnostics to disk (null = status not loaded yet).
+  const [debug, setDebug] = useState<VisionDebugStatus | null>(null);
+  const [debugMsg, setDebugMsg] = useState<string | null>(null);
+  const [debugPending, setDebugPending] = useState(false);
+  const debugSeq = useRef(0); // bumped by every PUT/DELETE: a GET that started before it is stale and dropped
   const stability = useRef(INITIAL_STABILITY);
   const bad = useRef(0); // incomplete frames in a row (auto mode)
   const latest = useRef({ s, onOrientation });
@@ -45,6 +51,56 @@ export function TrackingPanel({ videoRef, sharing, s, onOrientation }: {
     setError(null);
     stability.current = INITIAL_STABILITY;
   }, [currentId]);
+
+  const refreshDebug = (signal?: AbortSignal) => {
+    const seq = debugSeq.current;
+    const get = signal ? retryWhileOffline(() => api.getVisionDebug(), signal) : api.getVisionDebug();
+    return get.then(
+      (st) => {
+        if (seq === debugSeq.current && !signal?.aborted) setDebug(st);
+      },
+      () => undefined, // backend down / cancelled: keep the last status
+    );
+  };
+  // Initial status; retried while the backend (sidecar) is still starting.
+  useEffect(() => {
+    const ctrl = new AbortController();
+    refreshDebug(ctrl.signal);
+    return () => ctrl.abort();
+  }, []);
+  // The initial retry gives up after ~1 min: try again when sharing starts if the status is still unknown.
+  useEffect(() => {
+    if (sharing && debug === null) refreshDebug();
+  }, [sharing]);
+  // While capture is on, the count grows with each failing frame: a cheap status poll instead of one per frame.
+  useEffect(() => {
+    if (!debug?.enabled) return;
+    const timer = setInterval(() => refreshDebug(), DEBUG_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [debug?.enabled]);
+
+  async function debugAction(fn: () => Promise<VisionDebugStatus | undefined>, done?: string) {
+    setDebugMsg(null);
+    setDebugPending(true);
+    const seq = ++debugSeq.current;
+    try {
+      const st = await fn();
+      if (st && seq === debugSeq.current) setDebug(st);
+      if (done) setDebugMsg(done);
+    } catch (e) {
+      setDebugMsg(errorText(e));
+    } finally {
+      setDebugPending(false);
+    }
+  }
+  const toggleDebug = (enabled: boolean) => debugAction(() => api.setVisionDebug(enabled));
+  const clearDebug = () => debugAction(() => api.clearVisionDebug(), "Đã xoá ảnh đã lưu.");
+  // Not a backend write: must not bump debugSeq (that would drop the result of a pending toggle).
+  const copyDebugDir = (dir: string) =>
+    navigator.clipboard.writeText(dir).then(
+      () => setDebugMsg("Đã sao chép đường dẫn."),
+      (e) => setDebugMsg(errorText(e)),
+    );
 
   async function grab(): Promise<Blob> {
     if (!videoRef.current) throw new Error("Chưa có hình ảnh từ nguồn chia sẻ.");
@@ -100,6 +156,7 @@ export function TrackingPanel({ videoRef, sharing, s, onOrientation }: {
       setError(errorText(e));
     } finally {
       setBusy(false);
+      if (debug?.enabled) refreshDebug(); // a failed manual read/calibration may have been saved
     }
   }
 
@@ -150,7 +207,7 @@ export function TrackingPanel({ videoRef, sharing, s, onOrientation }: {
         } catch (e) {
           if (!(e instanceof BackendError && e.status === 409)) throw e;
           // Not calibrated yet: calibrate from this frame. Only the starting position (422 otherwise) works.
-          const c = await api.calibrate(frame.blob, signal).catch((err) => {
+          const c = await api.calibrate(frame.blob, signal, true).catch((err) => {
             if (err instanceof BackendError && err.status === 422) return null;
             throw err;
           });
@@ -168,7 +225,7 @@ export function TrackingPanel({ videoRef, sharing, s, onOrientation }: {
         // Recognition keeps failing: maybe another site / piece style. If this frame is a starting position, learn
         // its pieces too (the backend keeps one calibration per style and picks the best one for each frame).
         if (bad.current > 0 && bad.current % BAD_FRAMES === 0) {
-          const c = await api.calibrate(frame.blob, signal).catch((err) => {
+          const c = await api.calibrate(frame.blob, signal, true).catch((err) => {
             if (err instanceof BackendError && err.status === 422) return null;
             throw err;
           });
@@ -224,6 +281,21 @@ export function TrackingPanel({ videoRef, sharing, s, onOrientation }: {
           Theo dõi tự động
         </label>
         {auto && !sessionId && <span className="text-xs text-slate-500">Đang chờ bàn cờ ở thế ban đầu để tự tạo buổi tập.</span>}
+      </div>
+      <div className="space-y-1 text-sm">
+        <label className="flex items-center gap-2 text-slate-300" title="Lưu ảnh chụp màn hình khi không nhận diện được bàn cờ hoặc nhận diện có lỗi, để phân tích sau. Ảnh chỉ nằm trên máy này.">
+          <input type="checkbox" checked={debug?.enabled ?? false} disabled={!debug || debugPending} onChange={(e) => toggleDebug(e.target.checked)} />
+          Ghi lại ảnh lỗi nhận diện (debug)
+        </label>
+        {debug && (debug.enabled || debug.count > 0) && (
+          <div className="flex flex-wrap items-center gap-2 pl-6 text-xs text-slate-400">
+            <span>{debugSummary(debug)}</span>
+            <span className="break-all font-mono text-slate-300">{debug.dir}</span>
+            <button onClick={() => copyDebugDir(debug.dir)} className="rounded border border-slate-700 px-2 py-0.5 text-slate-300 hover:bg-slate-800">Sao chép đường dẫn</button>
+            <button onClick={clearDebug} disabled={debug.count === 0 || debugPending} className="rounded border border-slate-700 px-2 py-0.5 text-slate-300 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40">Xoá ảnh đã lưu</button>
+          </div>
+        )}
+        {debugMsg && <p className="pl-6 text-xs text-slate-400">{debugMsg}</p>}
       </div>
 
       {error && <p role="alert" className="text-sm text-red-300">{error}</p>}

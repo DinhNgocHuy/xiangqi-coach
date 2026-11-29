@@ -22,6 +22,8 @@ export type BoardResult = {
   grid: Grid;
   timing_ms: number;
 };
+/** GET/PUT /vision/debug: opt-in capture of failing frames (PNG + JSON diagnostics) in the user data dir. */
+export type VisionDebugStatus = { enabled: boolean; dir: string; count: number; bytes: number };
 
 export type MoveOut = { move_number: number; side: Side; uci: string; fen_before: string; fen_after: string; created_at: string };
 export type SessionStatus = "active" | "ended" | "checkmate" | "stalemate";

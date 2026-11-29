@@ -15,6 +15,7 @@ from app.api import ROUTERS
 from app.core import db
 from app.core.config import Settings
 from app.services.engine.manager import EngineManager
+from app.services.vision.debug import DebugRecorder
 
 log = logging.getLogger(__name__)
 
@@ -95,6 +96,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Xiangqi Coach backend", version=__version__, lifespan=lifespan)
     app.state.settings = settings
+    app.state.vision_debug = DebugRecorder(settings.db_path.parent)  # opt-in capture of failing frames
     app.add_middleware(
         CORSMiddleware,
         allow_origins=ALLOWED_ORIGINS,

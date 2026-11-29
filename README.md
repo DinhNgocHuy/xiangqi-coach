@@ -131,9 +131,20 @@ Cần backend đang chạy (bộ cài tự chạy; khi dev: `cd backend && .venv
 
 Không có buổi tập nào thì *Move Review* chạy **Chế độ mẫu** (3 nước viết tay, không qua Pikafish, không lưu).
 
-Quyền riêng tư: khung hình chỉ nằm trong bộ nhớ và chỉ gửi tới backend trên chính máy này (127.0.0.1); backend xử lý ảnh trong bộ nhớ, không ghi đĩa. Lựa chọn bên cầm quân lưu trong `localStorage` của ứng dụng.
+Quyền riêng tư: khung hình chỉ nằm trong bộ nhớ và chỉ gửi tới backend trên chính máy này (127.0.0.1); backend xử lý ảnh trong bộ nhớ, không ghi đĩa (trừ khi bạn bật *ghi lại ảnh lỗi nhận diện*, xem dưới). Lựa chọn bên cầm quân lưu trong `localStorage` của ứng dụng.
 
 **Chưa kiểm chứng:** toàn bộ luồng giao diện này mới chạy được build/unit test và gọi thử API bằng script trên Linux; **chưa thử trên Windows/WebView2 và chưa thử với ảnh Ziga.vn thật** (độ chính xác nhận diện trên Ziga chưa biết).
+
+### Ghi lại ảnh lỗi nhận diện (debug)
+
+Khi hay gặp *"Không tìm thấy bàn cờ trong ảnh"* hoặc nhận diện sai (ô chưa chắc chắn, "Black has 3 R"...), bật ô **Ghi lại ảnh lỗi nhận diện (debug)** dưới *Theo dõi tự động*. **Mặc định tắt**; lựa chọn được nhớ qua các lần khởi động lại (file `vision_debug.json` trong thư mục dữ liệu).
+
+- Khi bật, mỗi khung hình lỗi (không thấy bàn cờ, hiệu chỉnh thất bại, nhận diện có vấn đề) được lưu thành một ảnh `.png` và một file `.json` cùng tên (thông báo lỗi, các vấn đề, bàn cờ đọc được, độ tin cậy, vị trí lưới, thời gian, chẩn đoán của bước tìm bàn cờ, kích thước ảnh, phiên bản app). Tên file: `<ngày-giờ>_<board|calibrate>_<loại lỗi>.png`.
+- Thư mục: Windows `%APPDATA%\XiangqiCoach\vision_debug`, Linux `~/.local/share/xiangqi-coach/vision_debug` (cạnh cơ sở dữ liệu; theo `XQC_DB_PATH` nếu bạn đổi). Giữ tối đa 200 cặp file mới nhất và tổng ~300 MB; cùng một loại lỗi lưu nhiều nhất mỗi ~2 giây (lỗi hiệu chỉnh: mỗi 60 giây), một lỗi đọc giống hệt lần lưu trước trong 10 giây thì bỏ qua. Các lần *tự thử* hiệu chỉnh của chế độ theo dõi tự động (trên khung hình không phải thế cờ ban đầu) không được lưu.
+- Giao diện hiện số ảnh đã lưu và dung lượng, đường dẫn thư mục, nút **Sao chép đường dẫn** và **Xoá ảnh đã lưu**.
+- **Lưu ý:** đây là ảnh chụp màn hình (cửa sổ) bạn đang chia sẻ, có thể chứa thông tin cá nhân. Ảnh chỉ nằm trên máy này; xem lại trước khi gửi cho ai và tắt khi không cần.
+
+Log của backend (JSON, mỗi dòng một sự kiện) được ghi cả vào file `logs/backend.log` trong cùng thư mục dữ liệu (Windows `%APPDATA%\XiangqiCoach\logs\backend.log`, Linux `~/.local/share/xiangqi-coach/logs/backend.log`), tối đa ~2 MB × 3 file cũ. Nếu không tạo được thư mục, log chỉ ra stderr.
 
 ## Xử lý sự cố
 
